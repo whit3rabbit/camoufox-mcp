@@ -62,6 +62,10 @@ export interface NetworkSecurityStatus {
   sandboxDeclared: boolean;
   strictSandboxRequired: boolean;
   allowedPrivateHosts: string[];
+  // "route": page/iframe sockets are validated before they connect.
+  // "observe": sockets are validated as reported, after they connect. Used
+  // when CAMOUFOX_MCP_NETWORK_SANDBOX=1 declares egress controls.
+  webSocketGuard: "route" | "observe";
   warning?: string;
 }
 

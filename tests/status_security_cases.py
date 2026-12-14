@@ -164,6 +164,7 @@ class StatusSecurityCases:
         assert network_security["sandboxMode"] in {"unknown", "declared", "docker", "strict-declared"}
         assert network_security["sandboxDeclared"] is False
         assert network_security["strictSandboxRequired"] is False
+        assert network_security["webSocketGuard"] == "route", network_security
         if network_security["sandboxMode"] in {"unknown", "docker"}:
             assert "best effort" in network_security.get("warning", "").lower(), network_security
         assert response.get("result", {}).get("structuredContent", {}).get("browser") == "camoufox"
@@ -185,6 +186,7 @@ class StatusSecurityCases:
             network_security = payload["networkSecurity"]
             assert network_security["sandboxMode"] == "declared", network_security
             assert network_security["sandboxDeclared"] is True
+            assert network_security["webSocketGuard"] == "observe", network_security
             assert network_security["strictSandboxRequired"] is False
             assert "warning" not in network_security, network_security
         finally:
@@ -210,6 +212,7 @@ class StatusSecurityCases:
             network_security = payload["networkSecurity"]
             assert network_security["sandboxMode"] == "strict-declared", network_security
             assert network_security["sandboxDeclared"] is True
+            assert network_security["webSocketGuard"] == "observe", network_security
             assert network_security["strictSandboxRequired"] is True
             assert "warning" not in network_security, network_security
         finally:

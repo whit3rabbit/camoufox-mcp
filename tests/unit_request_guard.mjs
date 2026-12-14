@@ -103,6 +103,77 @@ process.on("unhandledRejection", (reason) => unhandled.push(reason));
   assert.throws(() => guard.assertAllowed(), /rebind\.example/);
 }
 
+// --- Observed WebSockets (issue #51) ---------------------------------------
+// Without a declared sandbox sockets are routed, which lets the guard refuse one before it
+// connects.
+{
+  const context = fakeContext();
+  const guard = await installRequestGuard(context, resolverFor({}));
+  assert.equal(typeof context.handlers.webSocket, "function", "routing is the default");
+  assert.equal(context.handlers.page, undefined, "no page listener while routing");
+  const routed = { closed: 0, connected: 0, url: () => "ws://10.0.0.5/socket", async close() { routed.closed += 1; }, connectToServer() { routed.connected += 1; } };
+  await context.handlers.webSocket(routed);
+  assert.deepEqual([routed.closed, routed.connected], [1, 0]);
+  assert.match(guard.takeBlock().message, /10\.0\.0\.5/);
+  assert.doesNotThrow(() => guard.assertAllowed(), "a routed socket was prevented, so its block clears");
+}
+
+// With a declared sandbox (third argument) the route is never installed: it
+// replaces the page's WebSocket constructor. Sockets are checked as each page reports them, after the fact.
+{
+  const context = fakeContext();
+  const lookups = [];
+  const guard = await installRequestGuard(
+    context,
+    resolverFor({ "public.example": ["93.184.216.34"], "rebind.example": ["127.0.0.1"] }, lookups),
+    true,
+  );
+  assert.equal(context.handlers.webSocket, undefined, "a declared sandbox must not call routeWebSocket");
+
+  const pageHandlers = {};
+  context.handlers.page({ on(event, handler) { pageHandlers[event] = handler; } });
+  const open = (url) => pageHandlers.websocket({ url: () => url });
+
+  open("wss://public.example/feed");
+  await guard.assertSettled();
+  assert.deepEqual(lookups, ["public.example"], "a public socket is resolved and allowed");
+
+  // A name that resolves to loopback is caught once DNS answers.
+  open("wss://rebind.example/socket?token=ws-secret");
+  assert.doesNotThrow(() => guard.assertAllowed(), "nothing is recorded until the lookup finishes");
+  await assert.rejects(guard.assertSettled(), (error) => {
+    assert.match(error.message, /Blocked unsafe browser request to wss:\/\/rebind\.example\/socket/);
+    assert.doesNotMatch(error.message, /ws-secret/, "the reported URL is redacted");
+    return true;
+  });
+
+  // The socket already connected, so reporting it does not clear it.
+  assert.ok(guard.takeBlock());
+  assert.throws(() => guard.assertAllowed(), /rebind\.example/, "an observed socket is a sent block");
+  guard.reset();
+  assert.doesNotThrow(() => guard.assertAllowed());
+
+  // An IP literal needs no lookup and is recorded synchronously.
+  open("ws://169.254.169.254/latest");
+  assert.throws(() => guard.assertAllowed(), /169\.254\.169\.254/);
+  guard.takeBlock();
+  assert.throws(() => guard.assertAllowed(), /169\.254\.169\.254/);
+}
+
+// Observed sockets draw on the same request budget as routed requests.
+{
+  const context = fakeContext();
+  const guard = await installRequestGuard(context, resolverFor({}), true);
+  const pageHandlers = {};
+  context.handlers.page({ on(event, handler) { pageHandlers[event] = handler; } });
+  for (let index = 0; index < MAX_GUARDED_REQUESTS; index += 1) {
+    pageHandlers.websocket({ url: () => "ws://93.184.216.34/socket" });
+  }
+  assert.doesNotThrow(() => guard.assertAllowed());
+  pageHandlers.websocket({ url: () => "ws://93.184.216.34/socket" });
+  assert.throws(() => guard.assertAllowed(), /Too many browser requests/);
+}
+
 // --- Failure handling ------------------------------------------------------
 // A resolver that never answers fails closed instead of hanging the guard, and
 // a rejecting validation never becomes an unhandled rejection (which would shut

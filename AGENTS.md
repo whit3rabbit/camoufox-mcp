@@ -25,7 +25,7 @@ Repository builds require Node >=22.15 and the optional launcher installed with 
 - `npm run lint` - Run ESLint checks via package script (or `npx eslint src/`)
 - `npm run fetch:camoufox` - Download/fetch the Camoufox browser binaries
 - `npm run doctor` - Run preflight sanity/diagnostic checks on Node, playwright-core, and cached browser versions
-- Public package commands: `camoufox-mcp-fetch` and `camoufox-mcp-doctor`. Global installs of 2.6.0 expose them directly. Use `npx --yes --package camoufox-mcp-server@2.7.4 <command>` for npx installs. Preserve the server's compatibility flag and install-directory environment for both commands.
+- Public package commands: `camoufox-mcp-fetch` and `camoufox-mcp-doctor`. Global installs of 2.6.0 expose them directly. Use `npx --yes --package camoufox-mcp-server@2.8.0 <command>` for npx installs. Preserve the server's compatibility flag and install-directory environment for both commands.
 - `npm test` - Build and run Python test client locally (shortcut for `npm run test:local`)
 - `npm run test:unit` - Build and run deterministic policy, sequence, snapshot, browser, and SQLite unit tests
 - `npm run test:local` - Build and run Python test client locally against the local server
@@ -230,6 +230,7 @@ Start and manipulate isolated, short-lived browser sessions. Sessions are epheme
 - Session slots are reserved before launch so concurrent starts cannot exceed `CAMOUFOX_MCP_MAX_SESSIONS`
 - Session reads/actions must surface delayed blocked requests before returning page state. A request aborted before it was sent is reported once and cleared (`RequestGuard.takeBlock`); a redirect hop that was already sent stays recorded until the next session navigation.
 - Route handlers do not run for redirect hops. `installRequestGuard` validates hops (including DNS) from the `request` event and `settle()`/`assertSettled()` wait for those checks; call `assertSettled()` rather than `assertAllowed()` before returning page-derived data.
+- `CAMOUFOX_MCP_NETWORK_SANDBOX=1` makes `installRequestGuard` skip `routeWebSocket` (it replaces the page's `WebSocket` constructor, which bot detection sees) and check sockets from `page.on("websocket")` instead. Those are always "sent" blocks: the server did not stop the socket. Routing stays the default without the declaration; see `docs/server-policy.md#websockets-under-a-declared-sandbox`.
 - Every page-derived read (text, snapshot, screenshot, title, challenge detection) goes through `runGuardedPageRead`, which also bounds it with `CAMOUFOX_MCP_PAGE_READ_TIMEOUT_MS`.
 - `src/stdio-guard.ts` must stay the first import of `src/index.ts`. It redirects `process.stdout` to stderr and gives the transport a private stream, because launcher dependencies print to stdout.
 - Local deadlines throw `OperationTimeoutError`. Test for the class (`isOperationTimeout`), never the message text: page code can throw any message. A session closes on timeout only when an action was abandoned mid-flight.
