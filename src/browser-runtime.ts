@@ -2,7 +2,7 @@ import { Camoufox, type LaunchOptions } from "camoufox-js";
 import type { Browser, BrowserContext, Page, Response, Route } from "playwright-core";
 import chalk from "chalk";
 import { isLoopbackNavigationError, normalizeHostname, parseAndValidateBrowserRequestUrl, resolveSystemHost, validateBrowserRequestUrl, validateTargetUrl, type HostResolver } from "./policy.js";
-import { ALLOWED_PRIVATE_HOSTS, BROWSER_CLOSE_TIMEOUT_MS, DEFAULT_WAIT_STRATEGY, GUARD_DNS_CACHE_TTL_MS, GUARD_SETTLE_DEADLINE_MS, GUARD_SETTLE_MS, LAUNCH_TIMEOUT_MS, MAX_CONCURRENCY, MAX_GUARDED_REQUESTS, MAX_QUEUE, PAGE_READ_TIMEOUT_MS, QUEUE_TIMEOUT_MS } from "./config.js";
+import { ALLOWED_PRIVATE_HOSTS, BROWSER_CLOSE_TIMEOUT_MS, DEFAULT_WAIT_STRATEGY, GUARD_DNS_CACHE_TTL_MS, GUARD_SETTLE_DEADLINE_MS, GUARD_SETTLE_MS, LAUNCH_TIMEOUT_MS, MAX_CONCURRENCY, MAX_GUARDED_REQUESTS, MAX_QUEUE, PAGE_READ_TIMEOUT_MS, QUEUE_TIMEOUT_MS, WEBSOCKET_OBSERVE_ONLY } from "./config.js";
 import { RequestCancelledError, currentRequestSignal, throwIfCancelled } from "./request-context.js";
 import { createDiagnosticsCollector } from "./diagnostics.js";
 import { browserContextOptions, buildCamoufoxOptions, validateCommonBrowserInput } from "./browser-options.js";
@@ -124,11 +124,16 @@ export async function launchCamoufoxBrowser(options: CamoufoxOptions): Promise<B
 
 type BlockKind = "prevented" | "sent";
 
-export async function installRequestGuard(context: BrowserContext, resolveHost: HostResolver = resolveSystemHost): Promise<RequestGuard> {
+export async function installRequestGuard(
+  context: BrowserContext,
+  resolveHost: HostResolver = resolveSystemHost,
+  observeWebSockets = WEBSOCKET_OBSERVE_ONLY,
+): Promise<RequestGuard> {
   let inspectedRequests = 0;
   // "prevented": the request was aborted before anything left the browser.
-  // "sent": the browser already issued it (a redirect hop), or the request
-  // budget ran out. Kept apart so a later sent block is never masked.
+  // "sent": the browser already issued it (a redirect hop, or a WebSocket
+  // under a declared sandbox), or the request budget ran out. Kept apart so a
+  // later sent block is never masked.
   let preventedBlock: Error | undefined;
   let sentBlock: Error | undefined;
   // Bumped by reset() so validations started for an earlier document cannot
@@ -178,26 +183,9 @@ export async function installRequestGuard(context: BrowserContext, resolveHost: 
     return true;
   }
 
-  context.on("request", (request) => {
-    const requestUrl = request.url();
-    const isRedirectHop = request.redirectedFrom() !== null;
-    let needsDnsCheck: boolean;
-    try {
-      needsDnsCheck = parseAndValidateBrowserRequestUrl(requestUrl).needsDnsCheck;
-    } catch (requestError) {
-      blockRequest(isRedirectHop ? "sent" : "prevented", requestUrl, describeError(requestError));
-      return;
-    }
-
-    // Route handlers run only for the first request of a redirect chain, so a
-    // hop to a name that resolves to private space is checked here. The hop is
-    // already on the wire and cannot be aborted; recording it keeps page state
-    // from being returned afterwards. Hops share the route budget, which keeps
-    // a redirect loop from issuing unbounded lookups.
-    if (!isRedirectHop || !needsDnsCheck || !hasRequestBudget(requestUrl)) {
-      return;
-    }
-
+  // DNS check for a request the browser has already issued. It cannot be
+  // aborted; recording it keeps page state from being returned afterwards.
+  function validateSentRequest(requestUrl: string): void {
     const startedIn = generation;
     // Both outcomes are handled: an unhandled rejection would shut the server down.
     const validation: Promise<void> = validateBrowserRequestUrl(requestUrl, cachedResolver).then(
@@ -211,6 +199,26 @@ export async function installRequestGuard(context: BrowserContext, resolveHost: 
       pendingValidations.delete(validation);
     });
     pendingValidations.add(validation);
+  }
+
+  context.on("request", (request) => {
+    const requestUrl = request.url();
+    const isRedirectHop = request.redirectedFrom() !== null;
+    let needsDnsCheck: boolean;
+    try {
+      needsDnsCheck = parseAndValidateBrowserRequestUrl(requestUrl).needsDnsCheck;
+    } catch (requestError) {
+      blockRequest(isRedirectHop ? "sent" : "prevented", requestUrl, describeError(requestError));
+      return;
+    }
+
+    // Route handlers run only for the first request of a redirect chain, so a
+    // hop to a name that resolves to private space is checked here. Hops share
+    // the route budget, which keeps a redirect loop from issuing unbounded
+    // lookups.
+    if (isRedirectHop && needsDnsCheck && hasRequestBudget(requestUrl)) {
+      validateSentRequest(requestUrl);
+    }
   });
 
   await context.route("**/*", async (route: Route) => {
@@ -234,24 +242,52 @@ export async function installRequestGuard(context: BrowserContext, resolveHost: 
     });
   });
 
-  await context.routeWebSocket(/.*/, async (webSocket) => {
-    const requestUrl = webSocket.url();
+  if (observeWebSockets) {
+    // routeWebSocket is skipped on purpose: it swaps the page's WebSocket for a
+    // mock class that scripts can see. The browser reports a socket only after
+    // opening it, so an unsafe target is a "sent" block, like a redirect hop.
+    // The guard is installed before the first page exists, so this listener
+    // covers every page of the context, popups included.
+    context.on("page", (page) => {
+      page.on("websocket", (webSocket) => {
+        const requestUrl = webSocket.url();
+        if (!hasRequestBudget(requestUrl)) {
+          return;
+        }
 
-    if (!hasRequestBudget(requestUrl)) {
-      await webSocket.close({ code: 1008, reason: "Blocked by server policy" }).catch(() => undefined);
-      return;
-    }
+        let needsDnsCheck: boolean;
+        try {
+          needsDnsCheck = parseAndValidateBrowserRequestUrl(requestUrl).needsDnsCheck;
+        } catch (requestError) {
+          blockRequest("sent", requestUrl, describeError(requestError));
+          return;
+        }
 
-    try {
-      await validateBrowserRequestUrl(requestUrl, cachedResolver);
-    } catch (requestError) {
-      blockRequest("prevented", requestUrl, describeError(requestError));
-      await webSocket.close({ code: 1008, reason: "Blocked by server policy" }).catch(() => undefined);
-      return;
-    }
+        if (needsDnsCheck) {
+          validateSentRequest(requestUrl);
+        }
+      });
+    });
+  } else {
+    await context.routeWebSocket(/.*/, async (webSocket) => {
+      const requestUrl = webSocket.url();
 
-    webSocket.connectToServer();
-  });
+      if (!hasRequestBudget(requestUrl)) {
+        await webSocket.close({ code: 1008, reason: "Blocked by server policy" }).catch(() => undefined);
+        return;
+      }
+
+      try {
+        await validateBrowserRequestUrl(requestUrl, cachedResolver);
+      } catch (requestError) {
+        blockRequest("prevented", requestUrl, describeError(requestError));
+        await webSocket.close({ code: 1008, reason: "Blocked by server policy" }).catch(() => undefined);
+        return;
+      }
+
+      webSocket.connectToServer();
+    });
+  }
 
   function assertAllowed(): void {
     const block = sentBlock ?? preventedBlock;

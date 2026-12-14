@@ -76,6 +76,7 @@ TEST_ORDER = [
     "test_call_tool_browse_forwards_allowed_websocket",
     "test_call_tool_browse_blocks_private_websocket_before_connection",
     "test_call_tool_browse_blocks_iframe_private_websocket_before_connection",
+    "test_call_tool_browse_declared_sandbox_observes_websockets",
     "test_call_tool_browse_rejects_delayed_private_navigation",
     "test_call_tool_browse_empty_window",
     "test_call_tool_browse_valid_window",

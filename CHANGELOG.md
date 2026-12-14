@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-13
+
+A fix for pages blocked by bot detection. One behaviour change, limited to servers that set `CAMOUFOX_MCP_NETWORK_SANDBOX=1`.
+
+### Changed
+
+- `CAMOUFOX_MCP_NETWORK_SANDBOX=1` now also turns off Playwright's WebSocket routing (#51). Routing replaces the page's `WebSocket` constructor with a script-visible mock, which gets pages blocked by bot detection such as Akamai Bot Manager. With a declared sandbox the server keeps the native constructor and checks each socket as the browser reports it: a socket to a private address is no longer stopped by the server, the tool call that observes it fails, and no page state is returned. **Deployments that already set this variable lose server-side prevention of private WebSockets and rely on their egress controls for it.** Without the variable nothing changes.
+
+### Added
+
+- `camoufox_status.networkSecurity.webSocketGuard` reports `route` or `observe`. A startup log line says when sockets are only observed. See `docs/server-policy.md`.
+
 ## [2.7.4] - 2026-12-13
 
 Security update. No behaviour changes.

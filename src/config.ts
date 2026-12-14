@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import type { NetworkSandboxMode, NetworkSecurityStatus, StealthProfile, SupportedOs, WaitStrategy } from "./types.js";
 
-export const SERVER_VERSION = "2.7.4";
+export const SERVER_VERSION = "2.8.0";
 export const DEFAULT_MAX_CHARS = 30000;
 export const MAX_MAX_CHARS = 200000;
 export const DEFAULT_MAX_ELEMENTS = 100;
@@ -26,6 +26,12 @@ export const ALLOW_EVALUATE = process.env.CAMOUFOX_MCP_ALLOW_EVALUATE === "1";
 export const CAPTCHA_AUTONOMOUS = process.env.CAPTCHA_AUTONOMOUS === "true";
 export const NETWORK_SANDBOX_DECLARED = process.env.CAMOUFOX_MCP_NETWORK_SANDBOX === "1";
 export const REQUIRE_NETWORK_SANDBOX = process.env.CAMOUFOX_MCP_REQUIRE_NETWORK_SANDBOX === "1";
+// Playwright's WebSocket routing replaces the page's WebSocket constructor with
+// a script-visible mock, which bot detection reads as automation (issue #51).
+// A declared sandbox says egress is enforced outside the app, so the guard then
+// keeps the native constructor and checks each socket as the browser reports
+// it: an unsafe target is detected after the handshake instead of prevented.
+export const WEBSOCKET_OBSERVE_ONLY = NETWORK_SANDBOX_DECLARED;
 
 export function readAllowedPrivateHosts(raw = ""): readonly string[] {
   const hosts = raw.split(",").map((host) => host.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean);
@@ -191,6 +197,7 @@ export function buildNetworkSecurityStatus(): NetworkSecurityStatus {
     sandboxDeclared: NETWORK_SANDBOX_DECLARED,
     strictSandboxRequired: REQUIRE_NETWORK_SANDBOX,
     allowedPrivateHosts: [...ALLOWED_PRIVATE_HOSTS],
+    webSocketGuard: WEBSOCKET_OBSERVE_ONLY ? "observe" : "route",
     warning,
   };
 }

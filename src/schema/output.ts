@@ -54,6 +54,7 @@ export const networkSecurityOutputSchema = z.object({
   sandboxDeclared: z.boolean(),
   strictSandboxRequired: z.boolean(),
   allowedPrivateHosts: z.array(z.string()),
+  webSocketGuard: z.enum(["route", "observe"]),
   warning: z.string().optional(),
 });
 

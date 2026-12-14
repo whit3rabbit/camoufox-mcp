@@ -160,6 +160,79 @@ class BrowseEdgeCases:
         self._assert_private_websocket_never_connects(in_iframe=True)
         print("CallTool iframe private WebSocket connection prevention test passed.")
 
+    def test_call_tool_browse_declared_sandbox_observes_websockets(self):
+        print("--- Running Test: Call Tool - Declared Sandbox Observes WebSockets ---")
+        client = MCPTestClient(
+            mode=self.mode,
+            image_name=self.image_name,
+            docker_platform=self.docker_platform,
+            env=self._test_env({"CAMOUFOX_MCP_NETWORK_SANDBOX": "1"})
+        )
+        try:
+            client.start_server()
+            client.test_handshake()
+            network_security = client.get_tool_payload(client._run_status())["networkSecurity"]
+            assert network_security["webSocketGuard"] == "observe", network_security
+
+            # A declared sandbox turns WebSocket routing off: the page keeps the browser's own WebSocket
+            # constructor, and an allowed socket still connects.
+            html = f"""<!doctype html>
+<html>
+<body>
+  <p id="constructor">constructor pending</p>
+  <p id="socket-result">websocket pending</p>
+  <script>
+    document.getElementById('constructor').textContent =
+      Function.prototype.toString.call(WebSocket).includes('[native code]') ? 'constructor native' : 'constructor patched';
+    const socket = new WebSocket({json.dumps(client.fixture_server.websocket_url())});
+    socket.onopen = () => {{ socket.send('ready'); }};
+    socket.onmessage = (event) => {{ document.getElementById('socket-result').textContent = event.data; }};
+    socket.onerror = () => {{ document.getElementById('socket-result').textContent = 'websocket error'; }};
+  </script>
+</body>
+</html>"""
+            payload = client.get_tool_payload(client._run_sequence({
+                "url": client._fixture_url(html),
+                "timeout": 10000,
+                "maxChars": 1000,
+                "actions": [{
+                    "type": "waitFor",
+                    "selector": '#socket-result:text-is("websocket fixture connected")',
+                    "state": "visible",
+                    "timeout": 30000
+                }]
+            }))
+            assert "constructor native" in payload["text"], payload
+
+            # A socket to a private address is reported after it was opened, so
+            # the call must fail instead of returning page state. The action
+            # waits on the socket itself: the browser may hold it for seconds.
+            with PrivateWebSocketListener(self.mode) as listener:
+                html = f"""<!doctype html>
+<html>
+<body>
+  <p id="settled" hidden>socket settled</p>
+  <script>
+    const socket = new WebSocket({json.dumps(listener.url)});
+    const settle = () => {{ document.getElementById('settled').hidden = false; }};
+    socket.onopen = settle;
+    socket.onerror = settle;
+    socket.onclose = settle;
+  </script>
+</body>
+</html>"""
+                response = client._call_tool("browse_sequence", {
+                    "url": client._fixture_url(html),
+                    "timeout": 10000,
+                    "actions": [{"type": "waitFor", "selector": "#settled", "state": "visible", "timeout": 30000}]
+                }, timeout=90)
+                assert response and response.get("result", {}).get("isError"), response
+                assert "blocked unsafe browser request" in client.get_tool_text(response).lower(), response
+                assert "socket settled" not in client.get_tool_text(response), response
+        finally:
+            client.stop_server()
+        print("CallTool declared sandbox WebSocket observation test passed.")
+
     def test_call_tool_browse_rejects_delayed_private_navigation(self):
         print("--- Running Test: Call Tool - Reject Delayed Private Navigation ---")
         html = """<!doctype html>

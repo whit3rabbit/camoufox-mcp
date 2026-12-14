@@ -28,7 +28,7 @@ This skill does not start the server. Confirm an MCP server named `camoufox` is 
 
 Bare `npx -y camoufox-mcp-server@latest` remains safe by default unless the host config adds that env var.
 
-On a fresh machine, install the Camoufox binary once. From a repository checkout, run `npm run fetch:camoufox`. Global installs of 2.6.0 expose `camoufox-mcp-fetch` and `camoufox-mcp-doctor`. npx installs can use `npx --yes --package camoufox-mcp-server@2.7.4 camoufox-mcp-fetch` (replace the last command with `camoufox-mcp-doctor` for diagnostics). Use the same environment as the MCP server. Avoid `camoufox-js fetch`: its updater can select a build that bypasses WebSocket interception. Status and launch preflight inspect the cache without downloading.
+On a fresh machine, install the Camoufox binary once. From a repository checkout, run `npm run fetch:camoufox`. Global installs of 2.6.0 expose `camoufox-mcp-fetch` and `camoufox-mcp-doctor`. npx installs can use `npx --yes --package camoufox-mcp-server@2.8.0 camoufox-mcp-fetch` (replace the last command with `camoufox-mcp-doctor` for diagnostics). Use the same environment as the MCP server. Avoid `camoufox-js fetch`: its updater can select a build that bypasses WebSocket interception. Status and launch preflight inspect the cache without downloading.
 
 ## Bring the Server Up (operator / local checkout)
 
@@ -111,6 +111,7 @@ Fields worth reading:
 - `maxConcurrency`, `maxQueue`, `maxSessions`, `sessionTtlMs`: capacity limits. Sessions auto-expire after `sessionTtlMs`; don't start more than `maxSessions`.
 - `activeSessions`, `queuedRequests`: current load.
 - `networkSecurity`: the server's application-layer URL policy. `ssrfPolicy: "app_layer_best_effort"` means best-effort SSRF filtering, not proof of network isolation. Check `warning` and `strictSandboxRequired`.
+- `networkSecurity.webSocketGuard`: `route` means page WebSockets are checked before they connect, which replaces the page's `WebSocket` constructor and can be detected by sites. `observe` means the constructor is native and sockets are checked after they connect. See Hard-Site Tuning. Absent on servers older than 2.8.0, which always route.
 - `networkSecurity.allowedPrivateHosts`: exact hostnames allowed to resolve to loopback or private addresses. This is a server startup setting; an empty list keeps the default private-host block.
 
 The active default wait strategy and stealth profile are advertised separately, during MCP `initialize`, at `result.capabilities.extensions["camoufox-mcp"].policy` (`defaultWaitStrategy`, `defaultStealthProfile`) — not in the `camoufox_status` body.
@@ -259,6 +260,8 @@ For Reddit and similarly strict sites:
 - Keep the default `waitStrategy: "domcontentloaded"`; it's safer for sites that hold connections open or redirect after the first HTML.
 - Avoid `stealthProfile: "privacy"` if WebGL blocking itself seems to trigger detection.
 - `firefox_user_prefs` requires `unsafeOptionsAllowed: true`. Some prefs (e.g. `dom.serviceWorkers.enabled`) are denied even then; remove any pref the server rejects.
+
+If a page shows a bot-protection interstitial and then a 403 block page (seen with Akamai Bot Manager), check `camoufox_status.networkSecurity.webSocketGuard`. With `route`, the server's WebSocket check replaces the page's `WebSocket` constructor, and sensor scripts can see that. The remedy is a server startup setting, not a tool argument: the operator sets `CAMOUFOX_MCP_NETWORK_SANDBOX=1` in the MCP server environment and restarts, which switches the guard to `observe`. That variable declares that a VM, firewall, or filtering proxy already blocks private-network egress, and with it the server no longer stops a page WebSocket to a private address. Tell the user about this trade-off and let them decide; do not present the variable as a harmless stealth switch.
 
 Opt-in tuning payload:
 

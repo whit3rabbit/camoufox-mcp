@@ -10,7 +10,7 @@ The server applies deny-by-default policy checks before and during browsing:
 | `CAMOUFOX_MCP_BROWSER_COMPATIBILITY` | unset | Set to `1` during installation and startup to use beta.41 with page/iframe WebSocket routing and reduced stealth relative to upstream defaults |
 | `CAMOUFOX_INSTALL_DIR` | OS browser cache | Browser directory. Use the same value during installation and startup; compatibility otherwise uses a separate sibling cache. The compatibility launcher's fingerprint model and GeoIP data stay in its own cache directory |
 | `CAPTCHA_AUTONOMOUS` | unset | Set to `true` to mark challenge responses as LLM-assisted and return provider-specific `challengePlaybook` context when known |
-| `CAMOUFOX_MCP_NETWORK_SANDBOX` | unset | Set to `1` only after configuring container, VM, or firewall egress controls |
+| `CAMOUFOX_MCP_NETWORK_SANDBOX` | unset | Set to `1` only after configuring container, VM, or firewall egress controls. Also stops the server replacing the page's `WebSocket` constructor: private WebSocket targets are then detected after they connect instead of blocked. See [WebSockets under a declared sandbox](#websockets-under-a-declared-sandbox) |
 | `CAMOUFOX_MCP_REQUIRE_NETWORK_SANDBOX` | unset | Set to `1` to refuse startup unless `CAMOUFOX_MCP_NETWORK_SANDBOX=1` is also set |
 | `CAMOUFOX_MCP_MAX_CONCURRENCY` | `1` | Maximum simultaneous browse requests, clamped to 1-8 |
 | `CAMOUFOX_MCP_MAX_SESSIONS` | `1` | Maximum active browser sessions, clamped to 1-4 |
@@ -77,5 +77,21 @@ The server blocks localhost, private, link-local, reserved, and unsafe browser r
 For untrusted browsing, run the server behind container, VM, or host firewall egress rules that deny private, loopback, link-local, metadata, multicast, and reserved ranges. Docker/container detection in `camoufox_status` is only an environment signal, not proof that egress filtering is enforced.
 
 Set `CAMOUFOX_MCP_NETWORK_SANDBOX=1` only after configuring those controls. Set `CAMOUFOX_MCP_REQUIRE_NETWORK_SANDBOX=1` to refuse startup unless the deployment explicitly declares sandboxing.
+
+### WebSockets under a declared sandbox
+
+Without a declared sandbox the server routes page and iframe WebSockets through Playwright, which lets it refuse a private target before the socket connects. Routing works by replacing the page's `WebSocket` constructor with a script-visible class (`class WebSocket extends WebSocketMock`, no `[native code]`, an empty prototype). Bot-detection scripts read that as automation, and some sites answer with a block page ([#51](https://github.com/whit3rabbit/camoufox-mcp/issues/51) reports this for Akamai Bot Manager).
+
+`CAMOUFOX_MCP_NETWORK_SANDBOX=1` declares that egress is enforced outside the server, so the server leaves the native constructor in place and checks each socket when the browser reports it:
+
+- A socket to a public address is unaffected.
+- A socket to a private, loopback, link-local, or reserved address is **not stopped by the server**. If the declared egress controls do not stop it either, the target receives the handshake and any frames the page sends. The tool call that observes the socket fails with `Blocked unsafe browser request` and returns no page state. In a session the block stays until the next `browse_session_navigate`, like a redirect hop that was already sent.
+- `CAMOUFOX_MCP_ALLOWED_PRIVATE_HOSTS` applies as before.
+
+The variable is a declaration, and the server cannot check it. Setting it without real egress controls (VM, firewall, filtering proxy) lets a hostile page reach local services over a WebSocket, even though the caller never sees the result. HTTP requests are still checked before they are sent in both settings.
+
+`camoufox_status.networkSecurity.webSocketGuard` reports `route` or `observe`, and the server logs a notice at startup while sockets are only observed.
+
+Verified on the default build (152.0.4-beta.28, macOS arm64): the constructor stays native, an allowed socket connects, and a private socket fails the call. The same probe saw dedicated-worker sockets reported as well, which routing does not cover, but no test asserts that. Compatibility mode is untested with a declared sandbox.
 
 `camoufox_status.browserCompatibility` reports the selected mode, expected and installed versions, launcher, and world-isolation warning. Both supported modes currently report `worldIsolationEnabled: false`. See [browser compatibility](browser-compatibility.md) for setup and evidence.
