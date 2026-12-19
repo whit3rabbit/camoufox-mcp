@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Challenge detection now reports unfinished JavaScript challenges. A page with no visible text whose URL or title carries a `js_challenge` or `__cf_chl_*` parameter returns `captchaDetected: true` with the signal `interstitial:js-challenge`. It previously returned status 200, empty text, and `captchaDetected: false`, which looked like success. As before, one-shot tools run detection only when `captchaPolicy` is set.
+
 ## [2.8.0] - 2026-12-13
 
 A fix for pages blocked by bot detection. One behaviour change, limited to servers that set `CAMOUFOX_MCP_NETWORK_SANDBOX=1`.

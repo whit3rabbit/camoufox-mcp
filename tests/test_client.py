@@ -60,6 +60,7 @@ TEST_ORDER = [
     "test_call_tool_session_navigation_error_redacts_url",
     "test_call_tool_session_close_bounds_active_operation",
     "test_call_tool_session_captcha_detection",
+    "test_call_tool_session_js_challenge_interstitial",
     "test_call_tool_session_captcha_attempt",
     "test_call_tool_session_captcha_attempt_autonomous_strategy",
     "test_call_tool_session_start_enforces_concurrent_max_sessions",
