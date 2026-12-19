@@ -15,6 +15,11 @@ const CHALLENGE_ELEMENT_SELECTORS: Array<{ elType: CaptchaElementInfo["type"]; b
 ];
 const CHALLENGE_ATTRIBUTE_TIMEOUT_MS = 1000;
 
+// Query parameters that script-only challenges (Reddit, Cloudflare) add to the
+// URL they reload. Crosses into page.evaluate as a regex source.
+const JS_CHALLENGE_PARAM_PATTERN = "[?&](js_challenge|__cf_chl_\\w+)=";
+const JS_CHALLENGE_SIGNAL = "interstitial:js-challenge";
+
 interface ChallengeIframeData {
   src: string;
   title: string;
@@ -59,7 +64,7 @@ export function classifyCaptchaProvider(src: string): { provider: CaptchaProvide
 }
 
 export async function detectChallenge(page: Page, response?: Response | null, attemptMode = false): Promise<CaptchaDetection> {
-  const { signals, iframeData } = await page.evaluate(({ collectIframeData, providerFrames }: { collectIframeData: boolean; providerFrames: Array<{ pattern: string; selector: string }> }) => {
+  const { signals, iframeData } = await page.evaluate(({ collectIframeData, providerFrames, jsChallengePattern, jsChallengeSignal }: { collectIframeData: boolean; providerFrames: Array<{ pattern: string; selector: string }>; jsChallengePattern: string; jsChallengeSignal: string }) => {
     const found: string[] = [];
     const add = (signal: string) => {
       if (!found.includes(signal) && found.length < 20) {
@@ -117,8 +122,17 @@ export async function detectChallenge(page: Page, response?: Response | null, at
       add("markup:challenge-provider");
     }
 
+    // A script-only challenge renders nothing, so no check above can match it.
+    // The title matters too: on Reddit it read "Loading <challenge URL>" while
+    // the document URL was still clean. Text must be empty because a page that
+    // passed its challenge can keep the parameter.
+    const jsChallenge = new RegExp(jsChallengePattern);
+    if (visibleText.trim() === "" && (jsChallenge.test(window.location.href) || jsChallenge.test(document.title))) {
+      add(jsChallengeSignal);
+    }
+
     return { signals: found, iframeData: collectIframeData ? iframeInfo : undefined };
-  }, { collectIframeData: attemptMode, providerFrames: CAPTCHA_PROVIDER_FRAMES.map(({ pattern, selector }) => ({ pattern, selector })) })
+  }, { collectIframeData: attemptMode, providerFrames: CAPTCHA_PROVIDER_FRAMES.map(({ pattern, selector }) => ({ pattern, selector })), jsChallengePattern: JS_CHALLENGE_PARAM_PATTERN, jsChallengeSignal: JS_CHALLENGE_SIGNAL })
     .catch(() => ({ signals: [] as string[], iframeData: undefined as ChallengeIframeData[] | undefined }));
 
   if (response?.status() === 403 || response?.status() === 429) {
@@ -132,14 +146,19 @@ export async function detectChallenge(page: Page, response?: Response | null, at
     return { captchaDetected: false, challengeSignals: [] };
   }
 
+  // Nothing is on screen to complete, so the generic instructions would mislead.
+  const onlyJsChallenge = uniqueSignals.every((signal) => signal === JS_CHALLENGE_SIGNAL);
+
   const base: CaptchaDetection = {
     captchaDetected: true,
     challengeSignals: uniqueSignals,
     challengeHandling: CAPTCHA_AUTONOMOUS ? "llm_assisted" : "manual",
     challengeType: "captcha_or_bot_check",
-    message: CAPTCHA_AUTONOMOUS
-      ? "A human verification challenge appears to be present. Autonomous challenge handling is enabled; use the returned challenge context to decide the next browser actions."
-      : "A human verification challenge appears to be present. Complete it manually, then resume the session.",
+    message: onlyJsChallenge
+      ? "The page is an unfinished JavaScript challenge with no visible text, not the requested content. It may complete by itself; in a session, read the state again to check."
+      : CAPTCHA_AUTONOMOUS
+        ? "A human verification challenge appears to be present. Autonomous challenge handling is enabled; use the returned challenge context to decide the next browser actions."
+        : "A human verification challenge appears to be present. Complete it manually, then resume the session.",
   };
 
   if (!attemptMode) return base;

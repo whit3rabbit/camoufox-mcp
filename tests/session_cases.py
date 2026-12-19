@@ -256,6 +256,42 @@ class SessionCases:
             assert self.get_tool_payload(close_response)["closed"] is True
         print("CallTool session CAPTCHA detection test passed.")
 
+    def test_call_tool_session_js_challenge_interstitial(self):
+        print("--- Running Test: Call Tool - Session JavaScript Challenge Interstitial ---")
+        marker = "?solution=abc&js_challenge=1&jsc_orig_r="
+        empty = "<!doctype html><html><head><title>{}</title></head><body></body></html>"
+        pending_title = f"Loading https://example.com/post{marker.replace('&', '&amp;')}"
+        # Each case: label, URL, whether the page is an unfinished challenge.
+        cases = [
+            ("marker in URL", self._fixture_url(empty.format("Post")) + marker, True),
+            # The challenge navigation has not committed, so only the title has it.
+            ("marker in title", self._fixture_url(empty.format(pending_title)), True),
+            # A passed challenge can leave the marker in the URL of the real page.
+            ("marker with content", self._fixture_url(empty.format("Post").replace("<body>", "<body><p>Real content</p>")) + marker, False),
+            ("empty without marker", self._fixture_url(empty.format("Post")), False),
+        ]
+        start_response = self._run_tool("browse_session_start", {"geoip": False}, timeout=90)
+        session_id = self.get_tool_payload(start_response)["sessionId"]
+        try:
+            for label, url, expected in cases:
+                response = self._run_tool("browse_session_navigate", {
+                    "sessionId": session_id,
+                    "url": url,
+                    "maxChars": 1000
+                }, timeout=90)
+                payload = self.get_tool_payload(response)
+                assert payload["status"] == 200, (label, payload)
+                assert payload["captchaDetected"] is expected, (label, payload)
+                assert ("interstitial:js-challenge" in payload["challengeSignals"]) is expected, (label, payload)
+                if expected:
+                    assert payload["text"] == "", (label, payload)
+                    assert payload["requiresUserAction"] is True, (label, payload)
+                    assert "not the requested content" in payload["message"], (label, payload)
+        finally:
+            close_response = self._run_tool("browse_session_close", {"sessionId": session_id}, timeout=30)
+            assert self.get_tool_payload(close_response)["closed"] is True
+        print("CallTool session JavaScript challenge interstitial test passed.")
+
     def test_call_tool_session_captcha_attempt(self):
         print("--- Running Test: Call Tool - Session CAPTCHA Attempt Metadata ---")
         start_response = self._run_tool("browse_session_start", {}, timeout=90)
